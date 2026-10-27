@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <external-path name="storage_root" path="." />
+    <!-- Cartão SD e outros volumes (/storage/XXXX-XXXX) -->
+    <root-path name="all_volumes" path="." />
 </paths>

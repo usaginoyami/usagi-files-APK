@@ -28,6 +28,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -82,6 +84,7 @@ fun FilesApp(
     imageLoader: ImageLoader,
     onCyclePalette: () -> Unit,
     onOpenFile: (File) -> Unit,
+    onShare: (List<File>) -> Unit,
 ) {
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(vm.message) {
@@ -97,20 +100,63 @@ fun FilesApp(
         containerColor = UsagiColors.Background,
         snackbarHost = { SnackbarHost(snackbar) },
     ) { pad ->
-        Box(Modifier.fillMaxSize().padding(pad)) {
-            when (vm.screen) {
-                FilesViewModel.Screen.BROWSER -> BrowserScreen(vm, imageLoader, onCyclePalette, onOpenFile)
-                FilesViewModel.Screen.TRASH -> TrashScreen(vm)
-                FilesViewModel.Screen.DUPLICATES -> DuplicatesScreen(vm, imageLoader)
+        Column(Modifier.fillMaxSize().padding(pad)) {
+            OpBar(vm)
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                when (vm.screen) {
+                    FilesViewModel.Screen.BROWSER -> BrowserScreen(vm, imageLoader, onCyclePalette, onOpenFile, onShare)
+                    FilesViewModel.Screen.TRASH -> TrashScreen(vm)
+                    FilesViewModel.Screen.DUPLICATES -> DuplicatesScreen(vm, imageLoader)
+                    FilesViewModel.Screen.ANALYZER -> AnalyzerScreen(vm, imageLoader, onOpenFile)
+                    FilesViewModel.Screen.RECENT -> RecentScreen(vm, imageLoader, onOpenFile)
+                }
             }
-            if (vm.busy) {
+        }
+    }
+}
+
+/** Faixa no topo: progresso com CANCELAR numa operação longa, ou só uma barrinha nas rápidas. */
+@Composable
+private fun OpBar(vm: FilesViewModel) {
+    val palette = LocalUsagiPalette.current
+    val op = vm.op
+    if (op != null) {
+        Column(Modifier.fillMaxWidth().background(UsagiColors.Surface).padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                val percent = if (op.total > 0) " ${(op.done * 100 / op.total).toInt()}%" else ""
+                val name = if (op.name.isNotEmpty()) " · ${op.name}" else ""
+                Text(
+                    text = op.label + percent + name,
+                    color = UsagiColors.Silver,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                UsagiChip("CANCELAR", { vm.cancelOp() })
+            }
+            Spacer(Modifier.height(6.dp))
+            if (op.total > 0) {
                 LinearProgressIndicator(
-                    modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter),
-                    color = LocalUsagiPalette.current.glow,
-                    trackColor = UsagiColors.Surface,
+                    progress = { (op.done.toFloat() / op.total).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth(),
+                    color = palette.glow,
+                    trackColor = UsagiColors.Background,
+                )
+            } else {
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = palette.glow,
+                    trackColor = UsagiColors.Background,
                 )
             }
         }
+    } else if (vm.busy) {
+        LinearProgressIndicator(
+            modifier = Modifier.fillMaxWidth(),
+            color = palette.glow,
+            trackColor = UsagiColors.Surface,
+        )
     }
 }
 
@@ -120,8 +166,10 @@ private fun BrowserScreen(
     imageLoader: ImageLoader,
     onCyclePalette: () -> Unit,
     onOpenFile: (File) -> Unit,
+    onShare: (List<File>) -> Unit,
 ) {
     var prompt by remember { mutableStateOf<Prompt?>(null) }
+    var showFilters by remember { mutableStateOf(false) }
     val items = vm.searchResults ?: vm.entries
     val searching = vm.searchResults != null
 
@@ -143,19 +191,35 @@ private fun BrowserScreen(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+        StorageLine(vm)
         Spacer(Modifier.height(8.dp))
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             UsagiChip("↑ SUBIR", { vm.up() })
             UsagiChip(if (vm.grid) "LISTA" else "GRADE", { vm.toggleGrid() })
             UsagiChip("ORDEM: ${vm.sortBy.label}", { vm.cycleSort() })
+            UsagiChip(if (vm.ascending) "↑ CRESC." else "↓ DECR.", { vm.toggleAscending() })
             UsagiChip(if (vm.showHidden) "OCULTOS: SIM" else "OCULTOS: NÃO", { vm.toggleHidden() })
             UsagiChip("+ PASTA", { prompt = Prompt.NewFolder })
-            UsagiChip("🗑 LIXEIRA", { vm.openTrash() })
-            UsagiChip("DUPLICADOS", { vm.openDuplicates() })
-            UsagiChip("TEMA", onCyclePalette)
+            UsagiChip(if (vm.currentDir in vm.favorites) "★ FAVORITA" else "☆ FAVORITAR", { vm.toggleFavoriteCurrent() })
+            MoreMenu(vm, onCyclePalette)
+        }
+        if (vm.shortcuts.isNotEmpty() || vm.favorites.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                UsagiChip("🏠 INTERNO", { vm.open(vm.root) })
+                vm.favorites.forEach { dir -> UsagiChip("★ ${dir.name.uppercase()}", { vm.open(dir) }) }
+                vm.shortcuts.forEach { (label, dir) -> UsagiChip(label.uppercase(), { vm.open(dir) }) }
+            }
         }
         Spacer(Modifier.height(8.dp))
-        SearchField(vm)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SearchField(vm, Modifier.weight(1f))
+            UsagiChip(if (showFilters || vm.filterActive) "FILTROS ▲" else "FILTROS ▼", { showFilters = !showFilters })
+        }
+        if (showFilters || vm.filterActive) {
+            Spacer(Modifier.height(8.dp))
+            FilterRow(vm)
+        }
         Spacer(Modifier.height(8.dp))
 
         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -186,7 +250,14 @@ private fun BrowserScreen(
             }
         }
 
-        BottomBar(vm, onRename = { prompt = Prompt.Rename(it) }, onConvert = { prompt = Prompt.Convert }, onDelete = { prompt = Prompt.ConfirmDelete })
+        BottomBar(
+            vm,
+            onRename = { prompt = Prompt.Rename(it) },
+            onConvert = { prompt = Prompt.Convert },
+            onDelete = { prompt = Prompt.ConfirmDelete },
+            onShare = { onShare(vm.selection.filter { it.isFile }) },
+            onDetails = { vm.showDetails() },
+        )
         Spacer(Modifier.height(8.dp))
     }
 
@@ -210,15 +281,74 @@ private fun BrowserScreen(
         )
         null -> Unit
     }
+
+    vm.details?.let { info -> DetailsDialog(info, vm.root) { vm.dismissDetails() } }
 }
 
 @Composable
-private fun SearchField(vm: FilesViewModel) {
+private fun StorageLine(vm: FilesViewModel) {
+    if (vm.storageTotal <= 0L) return
+    val palette = LocalUsagiPalette.current
+    val used = (vm.storageTotal - vm.storageFree).coerceAtLeast(0L)
+    Column {
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "Livre ${formatSize(vm.storageFree)} de ${formatSize(vm.storageTotal)}",
+            color = UsagiColors.Silver.copy(alpha = 0.6f),
+            fontSize = 11.sp,
+        )
+        Spacer(Modifier.height(3.dp))
+        LinearProgressIndicator(
+            progress = { (used.toFloat() / vm.storageTotal).coerceIn(0f, 1f) },
+            modifier = Modifier.fillMaxWidth().height(4.dp),
+            color = palette.accent,
+            trackColor = UsagiColors.Surface,
+        )
+    }
+}
+
+@Composable
+private fun MoreMenu(vm: FilesViewModel, onCyclePalette: () -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        UsagiChip("☰ MAIS", { open = true })
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            DropdownMenuItem(text = { Text("🕘 Recentes") }, onClick = { open = false; vm.openRecent() })
+            DropdownMenuItem(text = { Text("📊 Analisar espaço") }, onClick = { open = false; vm.openAnalyzer() })
+            DropdownMenuItem(text = { Text("👯 Duplicados") }, onClick = { open = false; vm.openDuplicates() })
+            DropdownMenuItem(text = { Text("🗑 Lixeira") }, onClick = { open = false; vm.openTrash() })
+            DropdownMenuItem(text = { Text("🎨 Trocar tema") }, onClick = { open = false; onCyclePalette() })
+        }
+    }
+}
+
+fun dayLabel(days: Int): String = when (days) {
+    0 -> "QUALQUER"
+    1 -> "ÚLTIMAS 24 H"
+    365 -> "ÚLTIMO ANO"
+    else -> "ÚLTIMOS $days DIAS"
+}
+
+@Composable
+private fun FilterRow(vm: FilesViewModel) {
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        UsagiChip("TIPO: ${vm.filterKind?.label ?: "TODOS"}", { vm.cycleFilterKind() })
+        UsagiChip(
+            "TAMANHO: " + (if (vm.filterMinSize > 0) "≥ " + formatSize(vm.filterMinSize) else "QUALQUER"),
+            { vm.cycleFilterSize() },
+        )
+        UsagiChip("DATA: ${dayLabel(vm.filterDays)}", { vm.cycleFilterDays() })
+        if (vm.filterActive) UsagiChip("LIMPAR", { vm.clearFilters() })
+    }
+}
+
+@Composable
+private fun SearchField(vm: FilesViewModel, modifier: Modifier = Modifier) {
     val palette = LocalUsagiPalette.current
     OutlinedTextField(
         value = vm.query,
         onValueChange = vm::onQueryChange,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier,
         singleLine = true,
         placeholder = { Text("Buscar nesta pasta e subpastas", color = UsagiColors.Silver.copy(alpha = 0.5f)) },
         keyboardOptions = KeyboardOptions.Default,
@@ -267,7 +397,7 @@ fun FileThumb(file: File, imageLoader: ImageLoader, modifier: Modifier = Modifie
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun FileRow(
+internal fun FileRow(
     file: File,
     selected: Boolean,
     imageLoader: ImageLoader,
@@ -340,6 +470,8 @@ private fun BottomBar(
     onRename: (File) -> Unit,
     onConvert: () -> Unit,
     onDelete: () -> Unit,
+    onShare: () -> Unit,
+    onDetails: () -> Unit,
 ) {
     val clip = vm.clipboard
     if (vm.selection.isEmpty() && clip == null) return
@@ -351,6 +483,13 @@ private fun BottomBar(
             UsagiChip("MOVER", { vm.copySelection(cut = true) })
             UsagiChip("APAGAR", onDelete)
             if (vm.selection.size == 1) UsagiChip("RENOMEAR", { onRename(vm.selection.first()) })
+            if (vm.selection.any { it.isFile }) UsagiChip("COMPARTILHAR", onShare)
+            UsagiChip("DETALHES", onDetails)
+            UsagiChip("ZIP", { vm.zipSelection() })
+            val single = vm.selection.singleOrNull()
+            if (single != null && single.isFile && single.extension.equals("zip", ignoreCase = true)) {
+                UsagiChip("EXTRAIR", { vm.unzipSelected() })
+            }
             if (vm.selection.any { FileKind.of(it) == FileKind.IMAGE }) UsagiChip("CONVERTER", onConvert)
             UsagiChip("TUDO", { vm.selectAll() })
             UsagiChip("CANCELAR", { vm.clearSelection() })
@@ -360,6 +499,51 @@ private fun BottomBar(
             UsagiChip("LIMPAR", { vm.clearClipboard() })
         }
     }
+}
+
+@Composable
+private fun DetailLine(label: String, value: String) {
+    Column {
+        Text(label.uppercase(), color = LocalUsagiPalette.current.accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+        Text(value, color = UsagiColors.Silver, fontSize = 14.sp)
+    }
+}
+
+@Composable
+private fun DetailsDialog(info: DetailsInfo, root: File, onDismiss: () -> Unit) {
+    val single = info.items.singleOrNull()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = UsagiColors.Surface,
+        titleContentColor = UsagiColors.Silver,
+        textContentColor = UsagiColors.Silver,
+        title = { Text(if (single != null || info.loading) "Detalhes" else "${info.items.size} itens") },
+        text = {
+            if (info.loading) {
+                Text("Calculando…")
+            } else if (single != null) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    DetailLine("Nome", single.file.name)
+                    DetailLine("Local", single.file.parent?.removePrefix(root.path).orEmpty().ifEmpty { "/" })
+                    DetailLine("Tipo", if (single.isDir) "📁 Pasta" else FileKind.of(single.file).emoji + " " + single.file.extension.uppercase().ifEmpty { "arquivo" })
+                    DetailLine("Tamanho", "${formatSize(single.size)} · ${single.size} bytes")
+                    if (single.isDir) DetailLine("Conteúdo", "${single.files} arquivo(s), ${single.folders} pasta(s)")
+                    info.imageSize?.let { DetailLine("Dimensões", it) }
+                    DetailLine("Modificado", formatDate(single.modified))
+                    DetailLine("Permissão", if (single.canWrite) "leitura e escrita" else "somente leitura")
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    DetailLine("Tamanho total", formatSize(info.items.sumOf { it.size }))
+                    DetailLine(
+                        "Conteúdo",
+                        "${info.items.sumOf { it.files }} arquivo(s), ${info.items.sumOf { it.folders }} pasta(s) dentro dos itens",
+                    )
+                }
+            }
+        },
+        confirmButton = { TextButton(onDismiss) { Text("FECHAR") } },
+    )
 }
 
 @Composable

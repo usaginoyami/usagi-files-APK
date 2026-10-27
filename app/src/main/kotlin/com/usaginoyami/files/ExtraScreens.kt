@@ -71,7 +71,7 @@ fun PermissionGate(onGrant: () -> Unit) {
 }
 
 @Composable
-private fun ScreenHeader(title: String, onBack: () -> Unit, content: @Composable () -> Unit = {}) {
+internal fun ScreenHeader(title: String, onBack: () -> Unit, content: @Composable () -> Unit = {}) {
     Column {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             UsagiChip("← VOLTAR", onBack)
@@ -95,7 +95,12 @@ fun TrashScreen(vm: FilesViewModel) {
                     Text("${vm.trashItems.size} item(ns) · ${formatSize(total)}", color = UsagiColors.Silver.copy(alpha = 0.7f), fontSize = 13.sp)
                     UsagiChip("ESVAZIAR", { confirmEmpty = true })
                 }
+                Spacer(Modifier.height(8.dp))
             }
+            UsagiChip(
+                "AUTO-LIMPAR: " + (if (vm.trashDays > 0) "${vm.trashDays} DIAS" else "NUNCA"),
+                { vm.cycleTrashDays() },
+            )
         }
         Spacer(Modifier.height(8.dp))
         if (vm.trashItems.isEmpty()) {
@@ -158,12 +163,20 @@ fun DuplicatesScreen(vm: FilesViewModel, imageLoader: ImageLoader) {
     val palette = LocalUsagiPalette.current
     Column(Modifier.fillMaxSize().padding(12.dp)) {
         ScreenHeader("Duplicados", { vm.back() }) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                UsagiChip("ONDE: " + (vm.dupScope?.name?.uppercase() ?: "TUDO"), { vm.toggleDupScope() })
+                UsagiChip(
+                    "TAMANHO MÍN.: " + (if (vm.dupMinSize <= 1L) "QUALQUER" else formatSize(vm.dupMinSize)),
+                    { vm.cycleDupMinSize() },
+                )
+            }
+            Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (vm.dupScanning) {
                     UsagiChip("PARAR", { vm.cancelScan() })
                     Text("${vm.dupProgress} arquivos vistos…", color = UsagiColors.Silver.copy(alpha = 0.7f), fontSize = 13.sp)
                 } else {
-                    UsagiChip(if (vm.dupScanned) "ESCANEAR DE NOVO" else "ESCANEAR TUDO", { vm.scanDuplicates() })
+                    UsagiChip(if (vm.dupScanned) "ESCANEAR DE NOVO" else "ESCANEAR", { vm.scanDuplicates() })
                 }
             }
             if (vm.dupGroups.isNotEmpty()) {
@@ -192,7 +205,7 @@ fun DuplicatesScreen(vm: FilesViewModel, imageLoader: ImageLoader) {
                 Text("Nenhum duplicado encontrado. 🎉", color = UsagiColors.Silver.copy(alpha = 0.8f), modifier = Modifier.padding(8.dp))
             !vm.dupScanned ->
                 Text(
-                    "Compara o conteúdo dos arquivos (não só o nome). \"Marcar extras\" mantém o arquivo mais antigo de cada grupo e marca as cópias. Nada é apagado de vez: vai pra lixeira.",
+                    "Compara o conteúdo dos arquivos (não só o nome). Escolha onde procurar e o tamanho mínimo (arquivos pequenos demais costumam ser só lixo de apps). \"Marcar extras\" mantém o arquivo mais antigo de cada grupo e marca as cópias. Nada é apagado de vez: vai pra lixeira.",
                     color = UsagiColors.Silver.copy(alpha = 0.7f),
                     fontSize = 14.sp,
                     modifier = Modifier.padding(8.dp),
