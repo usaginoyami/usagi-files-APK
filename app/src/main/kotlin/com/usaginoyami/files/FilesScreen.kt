@@ -109,6 +109,9 @@ fun FilesApp(
                     FilesViewModel.Screen.DUPLICATES -> DuplicatesScreen(vm, imageLoader)
                     FilesViewModel.Screen.ANALYZER -> AnalyzerScreen(vm, imageLoader, onOpenFile)
                     FilesViewModel.Screen.RECENT -> RecentScreen(vm, imageLoader, onOpenFile)
+                    FilesViewModel.Screen.VIEWER -> ViewerScreen(vm, imageLoader, onOpenFile)
+                    FilesViewModel.Screen.ORGANIZER -> OrganizerScreen(vm)
+                    FilesViewModel.Screen.CLEANUP -> CleanupScreen(vm)
                 }
             }
         }
@@ -177,6 +180,7 @@ private fun BrowserScreen(
         when {
             vm.selection.isNotEmpty() -> vm.toggleSelect(file)
             file.isDirectory -> vm.open(file)
+            Viewable.kindOf(file) != null -> vm.openViewer(file, items)
             else -> onOpenFile(file)
         }
     }
@@ -314,6 +318,8 @@ private fun MoreMenu(vm: FilesViewModel, onCyclePalette: () -> Unit) {
         UsagiChip("☰ MAIS", { open = true })
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             DropdownMenuItem(text = { Text("🕘 Recentes") }, onClick = { open = false; vm.openRecent() })
+            DropdownMenuItem(text = { Text("🧹 Limpeza rápida") }, onClick = { open = false; vm.openCleanup() })
+            DropdownMenuItem(text = { Text("🗂 Organizador") }, onClick = { open = false; vm.openOrganizer() })
             DropdownMenuItem(text = { Text("📊 Analisar espaço") }, onClick = { open = false; vm.openAnalyzer() })
             DropdownMenuItem(text = { Text("👯 Duplicados") }, onClick = { open = false; vm.openDuplicates() })
             DropdownMenuItem(text = { Text("🗑 Lixeira") }, onClick = { open = false; vm.openTrash() })

@@ -36,6 +36,11 @@ class Prefs(context: Context) {
         get() = sp.getLong("dup_min_size", 1L)
         set(v) = sp.edit().putLong("dup_min_size", v).apply()
 
+    /** Regras do organizador (formato em [Organizer.encode]). */
+    var organizeRules: String
+        get() = sp.getString("organize_rules", "").orEmpty()
+        set(v) = sp.edit().putString("organize_rules", v).apply()
+
     var favorites: List<String>
         get() = sp.getString("favorites", "").orEmpty().split('\n').filter { it.isNotBlank() }
         set(v) = sp.edit().putString("favorites", v.joinToString("\n")).apply()

@@ -2,6 +2,8 @@ package com.usaginoyami.files
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -161,34 +163,62 @@ fun TrashScreen(vm: FilesViewModel) {
 @Composable
 fun DuplicatesScreen(vm: FilesViewModel, imageLoader: ImageLoader) {
     val palette = LocalUsagiPalette.current
+    val similar = vm.dupMode == 1
+    val scanning = if (similar) vm.simScanning else vm.dupScanning
+    val scanned = if (similar) vm.simScanned else vm.dupScanned
+    val groupCount = if (similar) vm.simGroups.size else vm.dupGroups.size
+    val savings = remember(vm.simGroups, vm.dupGroups, similar) {
+        if (similar) vm.simGroups.sumOf { g -> g.drop(1).sumOf { it.length() } } else vm.dupGroups.sumOf { it.wasted }
+    }
+
     Column(Modifier.fillMaxSize().padding(12.dp)) {
-        ScreenHeader("Duplicados", { vm.back() }) {
+        ScreenHeader(if (similar) "Imagens parecidas" else "Duplicados", { vm.back() }) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                UsagiChip(if (similar) "IGUAIS" else "● IGUAIS", { vm.selectDupMode(0) })
+                UsagiChip(if (similar) "● PARECIDAS" else "PARECIDAS", { vm.selectDupMode(1) })
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 UsagiChip("ONDE: " + (vm.dupScope?.name?.uppercase() ?: "TUDO"), { vm.toggleDupScope() })
                 UsagiChip(
                     "TAMANHO MÍN.: " + (if (vm.dupMinSize <= 1L) "QUALQUER" else formatSize(vm.dupMinSize)),
                     { vm.cycleDupMinSize() },
                 )
+                if (similar) {
+                    val label = when (vm.simDistance) {
+                        4 -> "RIGOROSA"
+                        8 -> "NORMAL"
+                        else -> "SOLTA"
+                    }
+                    UsagiChip("COMPARAÇÃO: $label", { vm.cycleSimDistance() })
+                }
             }
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (vm.dupScanning) {
+                if (scanning) {
                     UsagiChip("PARAR", { vm.cancelScan() })
-                    Text("${vm.dupProgress} arquivos vistos…", color = UsagiColors.Silver.copy(alpha = 0.7f), fontSize = 13.sp)
+                    Text(
+                        if (similar) "${vm.simProgress} de ${vm.simTotal} imagens analisadas…" else "${vm.dupProgress} arquivos vistos…",
+                        color = UsagiColors.Silver.copy(alpha = 0.7f),
+                        fontSize = 13.sp,
+                    )
                 } else {
-                    UsagiChip(if (vm.dupScanned) "ESCANEAR DE NOVO" else "ESCANEAR", { vm.scanDuplicates() })
+                    UsagiChip(
+                        if (scanned) "ESCANEAR DE NOVO" else "ESCANEAR",
+                        { if (similar) vm.scanSimilar() else vm.scanDuplicates() },
+                    )
                 }
             }
-            if (vm.dupGroups.isNotEmpty()) {
+            if (groupCount > 0) {
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "${vm.dupGroups.size} grupos · dá pra liberar ${formatSize(vm.dupGroups.sumOf { it.wasted })}",
+                    "$groupCount grupos · dá pra liberar ${if (similar) "cerca de " else ""}${formatSize(savings)}",
                     color = palette.accent,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
                 )
                 Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     UsagiChip("MARCAR EXTRAS", { vm.selectExtras() })
                     if (vm.dupSelected.isNotEmpty()) {
                         UsagiChip("NA LIXEIRA (${vm.dupSelected.size})", { vm.trashSelectedDuplicates() })
@@ -200,12 +230,20 @@ fun DuplicatesScreen(vm: FilesViewModel, imageLoader: ImageLoader) {
         Spacer(Modifier.height(8.dp))
 
         when {
-            vm.dupScanning -> Unit
-            vm.dupScanned && vm.dupGroups.isEmpty() ->
-                Text("Nenhum duplicado encontrado. 🎉", color = UsagiColors.Silver.copy(alpha = 0.8f), modifier = Modifier.padding(8.dp))
-            !vm.dupScanned ->
+            scanning -> Unit
+            scanned && groupCount == 0 ->
                 Text(
-                    "Compara o conteúdo dos arquivos (não só o nome). Escolha onde procurar e o tamanho mínimo (arquivos pequenos demais costumam ser só lixo de apps). \"Marcar extras\" mantém o arquivo mais antigo de cada grupo e marca as cópias. Nada é apagado de vez: vai pra lixeira.",
+                    if (similar) "Nenhuma imagem parecida encontrada. 🎉" else "Nenhum duplicado encontrado. 🎉",
+                    color = UsagiColors.Silver.copy(alpha = 0.8f),
+                    modifier = Modifier.padding(8.dp),
+                )
+            !scanned ->
+                Text(
+                    if (similar) {
+                        "Acha fotos quase iguais (rajada, o mesmo print salvo duas vezes, versão redimensionada). Analisa até as 8 mil imagens mais recentes. \"Marcar extras\" mantém a maior de cada grupo. Nada é apagado de vez: vai pra lixeira."
+                    } else {
+                        "Compara o conteúdo dos arquivos (não só o nome). Escolha onde procurar e o tamanho mínimo (arquivos pequenos demais costumam ser só lixo de apps). \"Marcar extras\" mantém o arquivo mais antigo de cada grupo e marca as cópias. Nada é apagado de vez: vai pra lixeira."
+                    },
                     color = UsagiColors.Silver.copy(alpha = 0.7f),
                     fontSize = 14.sp,
                     modifier = Modifier.padding(8.dp),
@@ -213,36 +251,43 @@ fun DuplicatesScreen(vm: FilesViewModel, imageLoader: ImageLoader) {
         }
 
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(vm.dupGroups, key = { it.files.first().path }) { group ->
-                val shape = RoundedCornerShape(12.dp)
-                Column(Modifier.fillMaxWidth().clip(shape).background(UsagiColors.Surface).padding(8.dp)) {
-                    Text(
-                        "${group.files.size} cópias · ${formatSize(group.size)} cada",
-                        color = palette.accent,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    group.files.forEachIndexed { index, file ->
-                        Row(
-                            Modifier.fillMaxWidth().padding(top = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            FileThumb(file, imageLoader, Modifier.size(40.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(file.name, color = UsagiColors.Silver, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(
-                                    (if (index == 0) "mais antigo · " else "") + (file.parent?.removePrefix(vm.root.path).orEmpty()),
-                                    color = UsagiColors.Silver.copy(alpha = 0.55f),
-                                    fontSize = 11.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            Checkbox(checked = file in vm.dupSelected, onCheckedChange = { vm.toggleDup(file) })
-                        }
-                    }
+            if (similar) {
+                items(vm.simGroups, key = { it.first().path }) { files ->
+                    GroupCard("${files.size} imagens parecidas", files, "maior · ", vm, imageLoader)
                 }
+            } else {
+                items(vm.dupGroups, key = { it.files.first().path }) { group ->
+                    GroupCard("${group.files.size} cópias · ${formatSize(group.size)} cada", group.files, "mais antigo · ", vm, imageLoader)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GroupCard(title: String, files: List<java.io.File>, firstLabel: String, vm: FilesViewModel, imageLoader: ImageLoader) {
+    val palette = LocalUsagiPalette.current
+    val shape = RoundedCornerShape(12.dp)
+    Column(Modifier.fillMaxWidth().clip(shape).background(UsagiColors.Surface).padding(8.dp)) {
+        Text(title, color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        files.forEachIndexed { index, file ->
+            Row(
+                Modifier.fillMaxWidth().padding(top = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                FileThumb(file, imageLoader, Modifier.size(40.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(file.name, color = UsagiColors.Silver, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        (if (index == 0) firstLabel else "") + formatSize(file.length()) + " · " + (file.parent?.removePrefix(vm.root.path).orEmpty()),
+                        color = UsagiColors.Silver.copy(alpha = 0.55f),
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Checkbox(checked = file in vm.dupSelected, onCheckedChange = { vm.toggleDup(file) })
             }
         }
     }

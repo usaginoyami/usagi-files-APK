@@ -17,6 +17,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
+import java.util.UUID
 
 data class Clip(val files: List<File>, val cut: Boolean)
 
@@ -28,7 +30,7 @@ data class DetailsInfo(val items: List<Details>, val loading: Boolean, val image
 
 class FilesViewModel(app: Application) : AndroidViewModel(app) {
 
-    enum class Screen { BROWSER, TRASH, DUPLICATES, ANALYZER, RECENT }
+    enum class Screen { BROWSER, TRASH, DUPLICATES, ANALYZER, RECENT, VIEWER, ORGANIZER, CLEANUP }
 
     companion object {
         val KIND_STEPS: List<FileKind?> = listOf(
@@ -39,6 +41,11 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
         val TRASH_DAY_STEPS = listOf(7, 30, 90, 0)
         val DUP_SIZE_STEPS = listOf(1L, 100L shl 10, 1L shl 20, 10L shl 20)
         val RECENT_DAY_STEPS = listOf(1, 3, 7, 30)
+
+        val SIM_DISTANCE_STEPS = listOf(4, 8, 12)
+
+        /** Para a comparação de imagens parecidas não ficar lenta demais, vale só as mais recentes. */
+        private const val MAX_SIMILAR = 8000
 
         private const val DAY_MS = 86_400_000L
 
@@ -113,6 +120,31 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
     var bigFiles by mutableStateOf<List<Pair<File, Long>>>(emptyList()); private set
     var analysisStale by mutableStateOf(false); private set
 
+    // imagens parecidas (aba dentro de Duplicados)
+    var dupMode by mutableIntStateOf(0); private set
+    var simGroups by mutableStateOf<List<List<File>>>(emptyList()); private set
+    var simScanning by mutableStateOf(false); private set
+    var simScanned by mutableStateOf(false); private set
+    var simProgress by mutableIntStateOf(0); private set
+    var simTotal by mutableIntStateOf(0); private set
+    var simDistance by mutableIntStateOf(8); private set
+
+    // visualizador
+    var viewerFiles by mutableStateOf<List<File>>(emptyList()); private set
+    var viewerIndex by mutableIntStateOf(0); private set
+
+    // organizador
+    var rules by mutableStateOf(Organizer.decode(prefs.organizeRules)); private set
+    var organizePlan by mutableStateOf<Organizer.Plan?>(null); private set
+    var organizePlanning by mutableStateOf(false); private set
+
+    // limpeza rápida
+    var cleanup by mutableStateOf<Map<Cleanup.Category, Cleanup.Found>?>(null); private set
+    var cleanupScanning by mutableStateOf(false); private set
+    var cleanupSeen by mutableIntStateOf(0); private set
+    var cleanupSelected by mutableStateOf<Set<Cleanup.Category>>(emptySet()); private set
+    var cleanupForever by mutableStateOf(false); private set
+
     // recentes
     var recentDays by mutableIntStateOf(3); private set
     var recentItems by mutableStateOf<List<File>>(emptyList()); private set
@@ -123,6 +155,10 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
     private var analyzeJob: Job? = null
     private var recentJob: Job? = null
     private var detailsJob: Job? = null
+    private var simJob: Job? = null
+    private var cleanupJob: Job? = null
+    private var simHashed: List<Pair<File, Long>> = emptyList()
+    private val hashCache = HashMap<String, Long>()
 
     @Volatile
     private var cancelRequested = false
@@ -511,6 +547,202 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
         dupGroups = emptyList()
         dupSelected = emptySet()
         dupScanned = false
+        simGroups = emptyList()
+        simScanned = false
+    }
+
+    fun selectDupMode(mode: Int) {
+        if (dupScanning || simScanning || mode == dupMode) return
+        dupMode = mode
+        dupSelected = emptySet()
+    }
+
+    fun cycleSimDistance() {
+        if (simScanning) return
+        simDistance = SIM_DISTANCE_STEPS[(SIM_DISTANCE_STEPS.indexOf(simDistance) + 1) % SIM_DISTANCE_STEPS.size]
+        if (simScanned) {
+            val hashed = simHashed
+            val distance = simDistance
+            dupSelected = emptySet()
+            viewModelScope.launch {
+                simGroups = withContext(Dispatchers.IO) { SimilarImages.cluster(hashed, distance) }
+            }
+        }
+    }
+
+    fun scanSimilar() {
+        if (simScanning) return
+        val scope = dupScope ?: root
+        val minSize = dupMinSize
+        val distance = simDistance
+        simScanning = true
+        simScanned = false
+        simProgress = 0
+        simTotal = 0
+        simGroups = emptyList()
+        dupSelected = emptySet()
+        simJob = viewModelScope.launch {
+            val hashed = withContext(Dispatchers.IO) {
+                val images = ArrayList<File>()
+                val walk = scope.walkTopDown().onEnter {
+                    it == scope || (!it.name.startsWith(".") && !it.isLink() && !(it.parentFile == root && it.name == "Android"))
+                }
+                for (f in walk) {
+                    if (!isActive) return@withContext emptyList<Pair<File, Long>>()
+                    if (f.isFile && FileKind.of(f) == FileKind.IMAGE && f.length() >= minSize) images.add(f)
+                }
+                val chosen = images.sortedByDescending { it.lastModified() }.take(MAX_SIMILAR)
+                simTotal = chosen.size
+                val out = ArrayList<Pair<File, Long>>()
+                chosen.forEachIndexed { i, f ->
+                    if (!isActive) return@withContext emptyList<Pair<File, Long>>()
+                    val key = f.path + "|" + f.length() + "|" + f.lastModified()
+                    val h = hashCache[key] ?: ImageHasher.dHash(f)?.also { hashCache[key] = it }
+                    if (h != null) out.add(f to h)
+                    simProgress = i + 1
+                }
+                out
+            }
+            simHashed = hashed
+            simGroups = withContext(Dispatchers.IO) { SimilarImages.cluster(hashed, distance) }
+            simScanning = false
+            simScanned = true
+        }
+    }
+
+    // ---------- visualizador ----------
+
+    fun openViewer(file: File, siblings: List<File>) {
+        val list = Viewable.playlist(siblings)
+        val index = list.indexOf(file)
+        if (index < 0) return
+        viewerFiles = list
+        viewerIndex = index
+        screen = Screen.VIEWER
+    }
+
+    fun onViewerPage(index: Int) {
+        viewerIndex = index
+    }
+
+    // ---------- organizador ----------
+
+    fun openOrganizer() {
+        screen = Screen.ORGANIZER
+    }
+
+    /** A origem da regra é a pasta que está aberta no navegador. */
+    fun addRule(kind: FileKind?, days: Int, nameContains: String, dest: String) {
+        val rule = OrganizeRule(UUID.randomUUID().toString(), currentDir.path, kind, days, nameContains.trim(), dest.trim())
+        try {
+            Organizer.resolveDest(root, currentDir, rule.dest)
+        } catch (e: IOException) {
+            message = e.message
+            return
+        }
+        rules = rules + rule
+        prefs.organizeRules = Organizer.encode(rules)
+        message = "Regra criada"
+    }
+
+    fun deleteRule(rule: OrganizeRule) {
+        rules = rules.filterNot { it.id == rule.id }
+        prefs.organizeRules = Organizer.encode(rules)
+    }
+
+    fun previewRule(rule: OrganizeRule) {
+        if (organizePlanning) return
+        organizePlanning = true
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { Organizer.plan(rule, root, isCancelled = { !isActive }) }
+            }
+            organizePlanning = false
+            result.onSuccess { organizePlan = it }
+                .onFailure { message = "Erro: ${it.message}" }
+        }
+    }
+
+    fun dismissPlan() {
+        organizePlan = null
+    }
+
+    fun runPlan() {
+        val plan = organizePlan ?: return
+        organizePlan = null
+        runOp("Organizando", null) { p ->
+            val n = Organizer.apply(plan, p)
+            message = "$n arquivo(s) movido(s) para ${plan.destDir.name}"
+        }
+    }
+
+    // ---------- limpeza rápida ----------
+
+    fun openCleanup() {
+        screen = Screen.CLEANUP
+        if (cleanup == null && !cleanupScanning) scanCleanup()
+    }
+
+    fun scanCleanup() {
+        if (cleanupScanning) return
+        cleanupScanning = true
+        cleanupSeen = 0
+        cleanupSelected = emptySet()
+        cleanupJob = viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                Cleanup.scan(root, isCancelled = { !isActive }, onProgress = { cleanupSeen = it })
+            }
+            cleanup = result
+            // Já vem marcado o que quase nunca faz falta (APKs ficam por sua conta).
+            cleanupSelected = result
+                ?.filter { it.value.items.isNotEmpty() && it.key != Cleanup.Category.APK }
+                ?.keys.orEmpty()
+            cleanupScanning = false
+        }
+    }
+
+    fun cancelCleanupScan() {
+        cleanupJob?.cancel()
+        cleanupScanning = false
+    }
+
+    fun toggleCleanupCategory(category: Cleanup.Category) {
+        cleanupSelected = if (category in cleanupSelected) cleanupSelected - category else cleanupSelected + category
+    }
+
+    fun toggleCleanupForever() {
+        cleanupForever = !cleanupForever
+    }
+
+    fun runCleanup() {
+        val found = cleanup ?: return
+        val chosen = cleanupSelected.flatMap { found.getValue(it).items }
+        if (chosen.isEmpty()) return
+        val bytes = cleanupSelected.sumOf { found.getValue(it).bytes }
+        val forever = cleanupForever
+        runOp("Limpando", null, afterwards = {
+            cleanup = null
+            cleanupSelected = emptySet()
+            scanCleanup()
+        }) { p ->
+            p.total = chosen.size.toLong()
+            chosen.forEachIndexed { i, f ->
+                p.check()
+                if (f.exists()) {
+                    if (forever) {
+                        if (!f.deleteRecursively()) throw IOException("Não consegui apagar ${f.name}")
+                    } else {
+                        trash.moveToTrash(f)
+                    }
+                }
+                p.advanceTo(i + 1L, f.name)
+            }
+            message = if (forever) {
+                "Liberados ${formatSize(bytes)}"
+            } else {
+                "${chosen.size} item(ns) na lixeira (${formatSize(bytes)}). Esvazie a lixeira para liberar o espaço"
+            }
+        }
     }
 
     fun scanDuplicates() {
@@ -541,6 +773,8 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
     fun cancelScan() {
         dupJob?.cancel()
         dupScanning = false
+        simJob?.cancel()
+        simScanning = false
     }
 
     fun toggleDup(file: File) {
@@ -549,7 +783,12 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Em cada grupo mantém o mais antigo e marca o resto. */
     fun selectExtras() {
-        dupSelected = dupGroups.flatMap { it.files.drop(1) }.toSet()
+        dupSelected = if (dupMode == 1) {
+            // Nas parecidas, o primeiro de cada grupo é a maior imagem: ela fica.
+            simGroups.flatMap { it.drop(1) }.toSet()
+        } else {
+            dupGroups.flatMap { it.files.drop(1) }.toSet()
+        }
     }
 
     fun clearDupSelection() {
@@ -564,6 +803,9 @@ class FilesViewModel(app: Application) : AndroidViewModel(app) {
             dupGroups = dupGroups
                 .map { g -> DuplicateFinder.Group(g.size, g.files.filter { it.exists() }) }
                 .filter { it.files.size >= 2 }
+            simGroups = simGroups
+                .map { g -> g.filter { it.exists() } }
+                .filter { it.size >= 2 }
         }) { p ->
             p.total = files.size.toLong()
             files.forEachIndexed { i, f ->
