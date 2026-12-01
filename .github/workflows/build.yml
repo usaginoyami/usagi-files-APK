@@ -69,7 +69,8 @@ jobs:
 
       - name: Pular publicação sem keystore de produção
         if: steps.signing.outputs.signed != 'true'
-        run: echo "::notice::APK não publicado: configure os quatro segredos da keystore de produção."
+        run: |
+          echo "::notice::APK não publicado: configure os quatro segredos da keystore de produção."
 
       - name: Guardar os relatórios de teste (se falhar)
         if: failure()
