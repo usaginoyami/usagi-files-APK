@@ -4,6 +4,9 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val productionKeystoreFile = System.getenv("KEYSTORE_FILE")
+val hasProductionKeystore = !productionKeystoreFile.isNullOrBlank()
+
 android {
     namespace = "com.usaginoyami.files"
     compileSdk = 35
@@ -17,9 +20,21 @@ android {
         versionName = "0.3.0"
     }
 
+    signingConfigs {
+        if (hasProductionKeystore) {
+            create("production") {
+                storeFile = file(productionKeystoreFile!!)
+                storePassword = System.getenv("KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("KEY_ALIAS")
+                keyPassword = System.getenv("KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
+            if (hasProductionKeystore) signingConfig = signingConfigs.getByName("production")
         }
     }
     compileOptions {
