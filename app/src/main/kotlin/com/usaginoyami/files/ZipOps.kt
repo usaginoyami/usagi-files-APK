@@ -12,6 +12,11 @@ import java.util.zip.ZipOutputStream
 /** Compactar e extrair ZIP (Kotlin puro, testável na JVM). */
 object ZipOps {
 
+    // A extração é uma operação local explícita; esses limites evitam ZIP bombs e excesso de entradas.
+    private const val MAX_UNZIP_ENTRIES = 20_000
+    private const val MAX_UNZIP_ENTRY_BYTES = 1L * 1024 * 1024 * 1024
+    private const val MAX_UNZIP_TOTAL_BYTES = 2L * 1024 * 1024 * 1024
+
     /** Nome sugerido: um item vira "<nome>.zip"; vários viram "<pasta>.zip". */
     fun defaultName(sources: List<File>, fallbackFolderName: String): String {
         val single = sources.singleOrNull()
@@ -81,8 +86,14 @@ object ZipOps {
             val rootCanonical = root.canonicalPath
             ZipFile(zip).use { zf ->
                 p?.let { prog -> prog.total = zf.entries().asSequence().sumOf { maxOf(it.size, 0L) } }
+                var entryCount = 0
+                var totalBytes = 0L
+                val buffer = ByteArray(64 * 1024)
                 for (entry in zf.entries()) {
                     p?.check()
+                    if (++entryCount > MAX_UNZIP_ENTRIES) {
+                        throw IOException("Zip inválido (muitas entradas; limite: $MAX_UNZIP_ENTRIES)")
+                    }
                     val out = File(root, entry.name)
                     val canonical = out.canonicalPath
                     if (canonical != rootCanonical && !canonical.startsWith(rootCanonical + File.separator)) {
@@ -92,8 +103,26 @@ object ZipOps {
                         out.mkdirs()
                     } else {
                         out.parentFile?.mkdirs()
+                        var entryBytes = 0L
                         zf.getInputStream(entry).use { input ->
-                            out.outputStream().use { output -> pump(input, output, out.name, p) }
+                            out.outputStream().use { output ->
+                                while (true) {
+                                    p?.check()
+                                    val n = input.read(buffer)
+                                    if (n < 0) break
+                                    val count = n.toLong()
+                                    if (count > MAX_UNZIP_ENTRY_BYTES - entryBytes) {
+                                        throw IOException("Zip inválido (arquivo excede 1 GiB)")
+                                    }
+                                    if (count > MAX_UNZIP_TOTAL_BYTES - totalBytes) {
+                                        throw IOException("Zip inválido (conteúdo excede 2 GiB)")
+                                    }
+                                    output.write(buffer, 0, n)
+                                    entryBytes += count
+                                    totalBytes += count
+                                    p?.add(count, out.name)
+                                }
+                            }
                         }
                         if (entry.time > 0) out.setLastModified(entry.time)
                     }
